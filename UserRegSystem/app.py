@@ -1,5 +1,5 @@
 from flask import Flask, request, jsonify, send_file
-import mysql.connector
+import sqlite3
 import matplotlib
 matplotlib.use('Agg')  # Use non-GUI backend for server
 import matplotlib.pyplot as plt
@@ -8,20 +8,12 @@ import hashlib
 
 app = Flask(__name__, static_folder='static', static_url_path='')
 
-# --- DATABASE CONFIG ---
-# UPDATE THESE VALUES TO MATCH YOUR LOCAL MYSQL SETUP
-DB_CONFIG = {
-    'host': 'localhost',
-    'port': 6767,  # User specified port
-    'user': 'root',
-    'password': 'root', # User confirmed password
-    'database': 'user_reg_db',
-}
-
 def get_db_connection():
     try:
-        return mysql.connector.connect(**DB_CONFIG)
-    except mysql.connector.Error as err:
+        conn = sqlite3.connect('database.db')
+        conn.row_factory = sqlite3.Row
+        return conn
+    except sqlite3.Error as err:
         print(f"Error connecting to database: {err}")
         return None
 
@@ -47,10 +39,10 @@ def register():
 
     cursor = conn.cursor()
     try:
-        cursor.execute("INSERT INTO users (username, password_hash) VALUES (%s, %s)", (username, password_hash))
+        cursor.execute("INSERT INTO users (username, password_hash) VALUES (?, ?)", (username, password_hash))
         conn.commit()
         return jsonify({'success': True, 'message': 'User registered successfully'})
-    except mysql.connector.IntegrityError:
+    except sqlite3.IntegrityError:
         return jsonify({'success': False, 'message': 'Username already exists'}), 409
     except Exception as e:
         return jsonify({'success': False, 'message': str(e)}), 500
@@ -68,15 +60,16 @@ def login():
     if not conn:
         return jsonify({'success': False, 'message': 'Database error'}), 500
 
-    cursor = conn.cursor(dictionary=True)
+    cursor = conn.cursor()
     password_hash = hashlib.sha256(password.encode()).hexdigest()
 
-    cursor.execute("SELECT id FROM users WHERE username = %s AND password_hash = %s", (username, password_hash))
+    cursor.execute("SELECT id FROM users WHERE username = ? AND password_hash = ?", (username, password_hash))
     user = cursor.fetchone()
 
     if user:
+        user = dict(user)
         # Log the login
-        cursor.execute("INSERT INTO logins (user_id) VALUES (%s)", (user['id'],))
+        cursor.execute("INSERT INTO logins (user_id) VALUES (?)", (user['id'],))
         conn.commit()
         cursor.close()
         conn.close()
@@ -93,14 +86,14 @@ def registration_stats():
         return "Database Error", 500
     
     cursor = conn.cursor()
-    # Get registrations by date
-    cursor.execute("SELECT DATE(created_at) as date, COUNT(*) as count FROM users GROUP BY DATE(created_at) ORDER BY date ASC")
+    # Get registrations by date in SQLite
+    cursor.execute("SELECT date(created_at) as date, COUNT(*) as count FROM users GROUP BY date(created_at) ORDER BY date ASC")
     results = cursor.fetchall()
     cursor.close()
     conn.close()
 
-    dates = [str(r[0]) for r in results]
-    counts = [r[1] for r in results]
+    dates = [str(r['date']) for r in results]
+    counts = [r['count'] for r in results]
 
     # Plotting - Light theme for white background
     fig, ax = plt.subplots(figsize=(10, 6))
@@ -132,18 +125,20 @@ def get_events():
     if not conn:
         return jsonify({'success': False, 'message': 'Database error'}), 500
     
-    cursor = conn.cursor(dictionary=True)
+    cursor = conn.cursor()
     cursor.execute("""
         SELECT e.*, 
                (SELECT COUNT(*) FROM event_registrations WHERE event_id = e.id) as registration_count
         FROM events e
         ORDER BY e.event_date ASC
     """)
-    events = cursor.fetchall()
+    events_raw = cursor.fetchall()
     cursor.close()
     conn.close()
     
-    # Convert date objects to strings for JSON serialization
+    events = [dict(row) for row in events_raw]
+    
+    # Convert date objects to strings for JSON serialization (in SQLite they might already be strings, but safe to cast)
     for event in events:
         if event.get('event_date'):
             event['event_date'] = str(event['event_date'])
@@ -168,12 +163,12 @@ def register_event():
     cursor = conn.cursor()
     try:
         cursor.execute(
-            "INSERT INTO event_registrations (user_id, event_id) VALUES (%s, %s)",
+            "INSERT INTO event_registrations (user_id, event_id) VALUES (?, ?)",
             (user_id, event_id)
         )
         conn.commit()
         return jsonify({'success': True, 'message': 'Registered successfully'})
-    except mysql.connector.IntegrityError:
+    except sqlite3.IntegrityError:
         return jsonify({'success': False, 'message': 'Already registered for this event'}), 409
     except Exception as e:
         return jsonify({'success': False, 'message': str(e)}), 500
@@ -197,7 +192,7 @@ def unregister_event():
     cursor = conn.cursor()
     try:
         cursor.execute(
-            "DELETE FROM event_registrations WHERE user_id = %s AND event_id = %s",
+            "DELETE FROM event_registrations WHERE user_id = ? AND event_id = ?",
             (user_id, event_id)
         )
         conn.commit()
@@ -218,12 +213,12 @@ def get_user_registrations(user_id):
         return jsonify({'success': False, 'message': 'Database error'}), 500
     
     cursor = conn.cursor()
-    cursor.execute("SELECT event_id FROM event_registrations WHERE user_id = %s", (user_id,))
+    cursor.execute("SELECT event_id FROM event_registrations WHERE user_id = ?", (user_id,))
     results = cursor.fetchall()
     cursor.close()
     conn.close()
     
-    event_ids = [r[0] for r in results]
+    event_ids = [r['event_id'] for r in results]
     return jsonify({'success': True, 'event_ids': event_ids})
 
 @app.route('/stats/event_registrations.png')
@@ -244,8 +239,8 @@ def event_registration_stats():
     cursor.close()
     conn.close()
 
-    event_names = [r[0] for r in results]
-    counts = [r[1] for r in results]
+    event_names = [r['name'] for r in results]
+    counts = [r['count'] for r in results]
 
     # Plotting - Light theme for white background
     fig, ax = plt.subplots(figsize=(10, 6))
@@ -285,6 +280,5 @@ def event_registration_stats():
     return send_file(img, mimetype='image/png')
 
 if __name__ == '__main__':
-    print("Starting Flask server...")
-    print("Ensure you have updated DB_CONFIG in app.py with your MySQL password.")
+    print("Starting Flask server with SQLite...")
     app.run(debug=True, port=5000)

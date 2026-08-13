@@ -54,3 +54,24 @@ Git is used to track changes in the codebase during development.
 
 * **Commit**: Used `git commit` to save snapshots of the project progress.
 * **Add**: Used `git add` to stage files for commit.
+
+## How to Run
+
+1. **Navigate to the application directory:**
+   ```powershell
+   cd UserRegSystem
+   ```
+2. **Install dependencies:**
+   ```powershell
+   pip install -r requirements.txt
+   ```
+3. **Database Setup:**
+   The project now uses SQLite, so zero external setup is required! Just initialize the database locally:
+   ```powershell
+   python init_db.py
+   ```
+4. **Start the server:**
+   ```powershell
+   python app.py
+   ```
+   Then open your browser and access the application at `http://localhost:5000`.
